@@ -2,11 +2,11 @@ diff --git a/gateway/run.py b/gateway/run.py
 index aadb067dc..8b6e84b36 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -951,6 +951,10 @@ class GatewayRunner:
+@@ -951,6 +951,12 @@ class GatewayRunner:
      # blow up on attribute access.
      _running_agents_ts: Dict[str, float] = {}
      _busy_input_mode: str = "interrupt"
-+    # Parallel agent tracking: parent_session_key -> [fork_key_1, fork_key_2, ...]
++    # Parallel agent tracking: parent_session_key -> {fork_key: {start_time, message_preview}}
 +    # Registered in _run_concurrent_turn, cleared when the parallel turn completes.
 +    # Initialized in __init__ alongside _running_agents.
 +    _parallel_agents: Dict[str, Dict[str, dict]] = {}  # class-level default only
@@ -15,7 +15,7 @@ index aadb067dc..8b6e84b36 100644
      _restart_drain_timeout: float = DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT
      _exit_code: Optional[int] = None
      _draining: bool = False
-@@ -1028,6 +1032,7 @@ class GatewayRunner:
+@@ -1028,6 +1034,8 @@ class GatewayRunner:
          self._running_agents: Dict[str, Any] = {}
          self._running_agents_ts: Dict[str, float] = {}  # start timestamp per session
          self._pending_messages: Dict[str, str] = {}  # Queued messages during interrupt
@@ -24,7 +24,7 @@ index aadb067dc..8b6e84b36 100644
          # Overflow buffer for explicit /queue commands.  The adapter-level
          # _pending_messages dict is a single slot per session (designed for
          # "next-turn" follow-ups where repeated sends collapse into one
-@@ -1153,6 +1158,9 @@ class GatewayRunner:
+@@ -1153,6 +1161,9 @@ class GatewayRunner:
          # Track background tasks to prevent garbage collection mid-execution
          self._background_tasks: set = set()
  
@@ -34,7 +34,7 @@ index aadb067dc..8b6e84b36 100644
  
      def _warn_if_docker_media_delivery_is_risky(self) -> None:
          """Warn when Docker-backed gateways lack an explicit export mount.
-@@ -1922,6 +1930,8 @@ class GatewayRunner:
+@@ -1922,6 +1933,8 @@ class GatewayRunner:
              return "queue"
          if mode == "steer":
              return "steer"
@@ -43,7 +43,7 @@ index aadb067dc..8b6e84b36 100644
          return "interrupt"
  
      @staticmethod
-@@ -2102,6 +2112,34 @@ class GatewayRunner:
+@@ -2102,6 +2115,36 @@ class GatewayRunner:
                  # Fall back to queue (merge into pending messages, no interrupt)
                  effective_mode = "queue"
  
@@ -80,7 +80,7 @@ index aadb067dc..8b6e84b36 100644
          # Store the message so it's processed as the next turn after the
          # current run finishes (or is interrupted).  Skip this for a
          # successful steer — the text already landed inside the run and
-@@ -2940,7 +2978,19 @@ class GatewayRunner:
+@@ -2940,7 +2983,19 @@ class GatewayRunner:
              logger.info("Channel directory built: %d target(s)", ch_count)
          except Exception as e:
              logger.warning("Channel directory build failed: %s", e)
@@ -101,7 +101,7 @@ index aadb067dc..8b6e84b36 100644
          # Check if we're restarting after a /update command. If the update is
          # still running, keep watching so we notify once it actually finishes.
          notified = await self._send_update_notification()
-@@ -3732,6 +3782,11 @@ class GatewayRunner:
+@@ -3732,6 +3787,11 @@ class GatewayRunner:
              )
              self._running = False
              self._draining = True
@@ -113,7 +113,7 @@ index aadb067dc..8b6e84b36 100644
  
              # Notify all chats with active agents BEFORE draining.
              # Adapters are still connected here, so messages can be sent.
-@@ -5007,6 +5062,12 @@ class GatewayRunner:
+@@ -5007,6 +5067,14 @@ class GatewayRunner:
                  logger.debug("PRIORITY steer-fallback-to-queue for session %s", _quick_key)
                  self._queue_or_replace_pending_event(_quick_key, event)
                  return None
@@ -128,7 +128,7 @@ index aadb067dc..8b6e84b36 100644
              logger.debug("PRIORITY interrupt for session %s", _quick_key)
              running_agent.interrupt(event.text)
              if _quick_key in self._pending_messages:
-@@ -5183,6 +5244,9 @@ class GatewayRunner:
+@@ -5183,6 +5251,9 @@ class GatewayRunner:
          if canonical == "background":
              return await self._handle_background_command(event)
  
@@ -138,7 +138,7 @@ index aadb067dc..8b6e84b36 100644
          if canonical == "steer":
              # No active agent — /steer has no tool call to inject into.
              # Strip the prefix so downstream treats it as a normal user
-@@ -5595,7 +5659,10 @@ class GatewayRunner:
+@@ -5595,7 +5666,10 @@ class GatewayRunner:
              return []
          return list(pending_native.pop(session_key, []) or [])
  
@@ -150,7 +150,7 @@ index aadb067dc..8b6e84b36 100644
          """Inner handler that runs under the _running_agents sentinel guard."""
          _msg_start_time = time.time()
          _platform_name = source.platform.value if hasattr(source.platform, "value") else str(source.platform)
-@@ -5607,7 +5674,10 @@ class GatewayRunner:
+@@ -5607,7 +5681,10 @@ class GatewayRunner:
          )
  
          # Get or create session
@@ -162,7 +162,7 @@ index aadb067dc..8b6e84b36 100644
          session_key = session_entry.session_key
          if getattr(session_entry, "was_auto_reset", False):
              # Treat auto-reset as a full conversation boundary — drop every
-@@ -5640,6 +5710,10 @@ class GatewayRunner:
+@@ -5640,6 +5717,10 @@ class GatewayRunner:
          # Build session context
          context = build_session_context(source, self.config, session_entry)
          
@@ -173,7 +173,7 @@ index aadb067dc..8b6e84b36 100644
          # Set session context variables for tools (task-local, concurrency-safe)
          _session_env_tokens = self._set_session_env(context)
          
-@@ -5756,6 +5830,21 @@ class GatewayRunner:
+@@ -5756,6 +5837,21 @@ class GatewayRunner:
  
          # Load conversation history from transcript
          history = self.session_store.load_transcript(session_entry.session_id)
@@ -195,7 +195,7 @@ index aadb067dc..8b6e84b36 100644
          
          # -----------------------------------------------------------------
          # Session hygiene: auto-compress pathologically large transcripts
-@@ -6588,6 +6677,158 @@ class GatewayRunner:
+@@ -6588,7 +6684,176 @@ class GatewayRunner:
              # Restore session context variables to their pre-handler state
              self._clear_session_env(_session_env_tokens)
  
@@ -210,9 +210,10 @@ index aadb067dc..8b6e84b36 100644
 +        listing its siblings, so it can avoid conflicting on shared resources.
 +        """
 +        import time as _time
++        import uuid as _uuid
 +
 +        _fork_ts = int(_time.time())
-+        _fork_key = f"{parent_key}-c{_fork_ts}"
++        _fork_key = f"{parent_key}-c{_fork_ts}-{_uuid.uuid4().hex[:6]}"
 +
 +        # Phase 1: Lock-protected check + registration (fast critical section).
 +        # Prevents a TOCTOU race where two concurrent messages both see the
@@ -241,6 +242,15 @@ index aadb067dc..8b6e84b36 100644
 +                        logger.debug("Failed to send parallel-queue notice for session %s: %s", parent_key, _exc)
 +                return
 +
++            # Register this parallel agent atomically while holding the lock
++            if parent_key not in self._parallel_agents:
++                self._parallel_agents[parent_key] = {}
++            _msg_preview = (event.text or "")[:40]
++            self._parallel_agents[parent_key][_fork_key] = {
++                "start_time": _time.time(),
++                "message_preview": _msg_preview,
++            }
++
 +        # Phase 2: Outside the lock — load history, build context, run agent.
 +        # Snapshot the parent session's conversation history so the fork
 +        # has context about the conversation it is running alongside.
@@ -254,15 +264,6 @@ index aadb067dc..8b6e84b36 100644
 +                "Failed to load parent transcript for fork %s: %s",
 +                _fork_key, _ph_exc,
 +            )
-+
-+            # Register this parallel agent so siblings know about each other
-+            if parent_key not in self._parallel_agents:
-+                self._parallel_agents[parent_key] = {}
-+            _msg_preview = (event.text or "")[:40]
-+            self._parallel_agents[parent_key][_fork_key] = {
-+                "start_time": _time.time(),
-+                "message_preview": _msg_preview,
-+            }
 +
 +        # Build coordination context with sibling awareness
 +        _siblings = [k for k in self._parallel_agents.get(parent_key, {}).keys() if k != _fork_key]
@@ -318,10 +319,13 @@ index aadb067dc..8b6e84b36 100644
 +            logger.exception("Concurrent turn failed for session %s: %s", parent_key, exc)
 +            _adapter = self.adapters.get(source.platform)
 +            if _adapter:
-+                await _adapter.send(
-+                    source.chat_id,
-+                    f"⚠️ Parallel turn failed: {exc}",
-+                )
++                try:
++                    await _adapter.send(
++                        source.chat_id,
++                        f"⚠️ Parallel turn failed: {exc}",
++                    )
++                except Exception as _send_exc:
++                    logger.debug("Failed to send error notice for session %s: %s", parent_key, _send_exc)
 +        finally:
 +            async with self._get_parallel_lock(parent_key):
 +            # Clean up: remove this fork from the tracking dict
@@ -338,7 +342,7 @@ index aadb067dc..8b6e84b36 100644
 +            lock = asyncio.Lock()
 +            self._parallel_locks[parent_key] = lock
 +        return lock
-
+ 
 +    def _get_parallel_agents_status(self, session_key: str) -> str:
 +        """Return a one-line summary of running parallel agents for this session.
 +        
@@ -368,7 +372,7 @@ index aadb067dc..8b6e84b36 100644
      def _format_session_info(self) -> str:
          """Resolve current model config and return a formatted info block.
  
-@@ -8187,19 +8428,29 @@ class GatewayRunner:
+@@ -8187,19 +8452,29 @@ class GatewayRunner:
                  chat_type="channel",
              )
  
@@ -406,7 +410,7 @@ index aadb067dc..8b6e84b36 100644
  
          # Build a synthetic MessageEvent and feed through the normal pipeline
          # Use SimpleNamespace as raw_message so _get_guild_id() can extract
-@@ -8661,6 +8912,15 @@ class GatewayRunner:
+@@ -8661,6 +8936,15 @@ class GatewayRunner:
              except Exception:
                  pass
  
